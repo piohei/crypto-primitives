@@ -18,6 +18,7 @@ use ark_std::{
 use hashbrown::HashMap;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use file_vec::{filevec, FileVec, FileVecUtil};
 
 #[cfg(feature = "r1cs")]
 pub mod constraints;
@@ -383,9 +384,9 @@ fn select_left_right_child<L: Clone>(
 pub struct MerkleTree<P: Config> {
     /// stores the non-leaf nodes in level order. The first element is the root node.
     /// The ith nodes (starting at 1st) children are at indices `2*i`, `2*i+1`
-    non_leaf_nodes: Vec<P::InnerDigest>,
+    non_leaf_nodes: FileVec<P::InnerDigest>,
     /// store the hash of leaf nodes from left to right
-    leaf_nodes: Vec<P::LeafDigest>,
+    leaf_nodes: FileVec<P::LeafDigest>,
     /// Store the inner hash parameters
     two_to_one_hash_param: TwoToOneParam<P>,
     /// Store the leaf hash parameters
@@ -403,7 +404,7 @@ impl<P: Config> MerkleTree<P> {
         height: usize,
     ) -> Result<Self, crate::Error> {
         // use empty leaf digest
-        let leaf_digests = vec![P::LeafDigest::default(); 1 << (height - 1)];
+        let leaf_digests = filevec![P::LeafDigest::default(); 1 << (height - 1)];
         Self::new_with_leaf_digest(leaf_hash_param, two_to_one_hash_param, leaf_digests)
     }
 
@@ -414,9 +415,23 @@ impl<P: Config> MerkleTree<P> {
         #[cfg(not(feature = "parallel"))] leaves: impl IntoIterator<Item = L>,
         #[cfg(feature = "parallel")] leaves: impl IntoParallelIterator<Item = L>,
     ) -> Result<Self, crate::Error> {
-        let leaf_digests: Vec<_> = cfg_into_iter!(leaves)
-            .map(|input| P::LeafHash::evaluate(leaf_hash_param, input.as_ref()))
-            .collect::<Result<Vec<_>, _>>()?;
+        // let leaf_digests: Vec<_> = cfg_into_iter!(leaves)
+        //     .map(|input| P::LeafHash::evaluate(leaf_hash_param, input.as_ref()))
+        //     .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(not(feature = "parallel"))]
+        let leaf_digests_interm: FileVec<_> = FileVecUtil::collect(
+            cfg_into_iter!(leaves)
+                .map(|input| P::LeafHash::evaluate(leaf_hash_param, input.as_ref()))
+        );
+        #[cfg(feature = "parallel")]
+        let leaf_digests_interm: FileVec<_> = FileVecUtil::par_collect(
+            cfg_into_iter!(leaves)
+                .map(|input| P::LeafHash::evaluate(leaf_hash_param, input.as_ref()))
+        );
+        let mut leaf_digests = FileVecUtil::with_capacity(leaf_digests_interm.len());
+        for v in leaf_digests_interm.into_iter() {
+            leaf_digests.push(v?);
+        }
 
         Self::new_with_leaf_digest(leaf_hash_param, two_to_one_hash_param, leaf_digests)
     }
@@ -424,7 +439,7 @@ impl<P: Config> MerkleTree<P> {
     pub fn new_with_leaf_digest(
         leaf_hash_param: &LeafParam<P>,
         two_to_one_hash_param: &TwoToOneParam<P>,
-        leaf_digests: Vec<P::LeafDigest>,
+        leaf_digests: FileVec<P::LeafDigest>,
     ) -> Result<Self, crate::Error> {
         let leaf_nodes_size = leaf_digests.len();
         assert!(
@@ -438,13 +453,25 @@ impl<P: Config> MerkleTree<P> {
         let hash_of_empty: P::InnerDigest = P::InnerDigest::default();
 
         // initialize the merkle tree as array of nodes in level order
-        let mut non_leaf_nodes: Vec<P::InnerDigest> = cfg_into_iter!(0..non_leaf_nodes_size)
-            .map(|_| hash_of_empty.clone())
-            .collect();
+        // let mut non_leaf_nodes: Vec<P::InnerDigest> = cfg_into_iter!(0..non_leaf_nodes_size)
+        //     .map(|_| hash_of_empty.clone())
+        //     .collect();
+        #[cfg(not(feature = "parallel"))]
+        let mut non_leaf_nodes: FileVec<P::InnerDigest> = FileVecUtil::collect_with_capacity(
+            non_leaf_nodes_size,
+            cfg_into_iter!(0..non_leaf_nodes_size)
+                .map(|_| hash_of_empty.clone())
+        );
+        #[cfg(feature = "parallel")]
+        let mut non_leaf_nodes: FileVec<P::InnerDigest> = FileVecUtil::par_collect_with_capacity(
+            non_leaf_nodes_size,
+            cfg_into_iter!(0..non_leaf_nodes_size)
+                .map(|_| hash_of_empty.clone())
+        );
 
         // Compute the starting indices for each non-leaf level of the tree
         let mut index = 0;
-        let mut level_indices = Vec::with_capacity(tree_height - 1);
+        let mut level_indices = FileVecUtil::with_capacity(tree_height - 1);
         for _ in 0..(tree_height - 1) {
             level_indices.push(index);
             index = left_child(index);

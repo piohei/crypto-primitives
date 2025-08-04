@@ -1,3 +1,5 @@
+#![feature(allocator_api)]
+#![feature(alloc_layout_extra)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(
     unused,
@@ -47,7 +49,7 @@ pub mod sponge;
 pub enum Error {
     IncorrectInputLength(usize),
     NotPrimeOrder,
-    GenericError(Box<dyn ark_std::error::Error + Send>),
+    GenericError(Box<dyn ark_std::error::Error + Sync + Send>),
     SerializationError(ark_serialize::SerializationError),
 }
 
